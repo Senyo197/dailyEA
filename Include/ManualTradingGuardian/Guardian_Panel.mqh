@@ -23,22 +23,12 @@ void GuardianUpdatePanel(
 {
    int dailyExempt = 0;
    int weeklyExempt = 0;
-
-   int dailyActualSL =
-      GuardianDailySLCount(
-         dailyExempt
-      );
-
-   int weeklyActualSL =
-      GuardianWeeklySLCount(
-         weeklyExempt
-      );
-
-   int dailyNegative =
-      GuardianDailyNegativeCloses();
-
-   int weeklyNegative =
-      GuardianWeeklyNegativeCloses();
+   int dailyActualSL = 0;
+   int weeklyActualSL = 0;
+   int dailyNegative = 0;
+   int weeklyNegative = 0;
+   GuardianDailyLossBreakdown(dailyActualSL, dailyNegative, dailyExempt);
+   GuardianWeeklyLossBreakdown(weeklyActualSL, weeklyNegative, weeklyExempt);
 
    int dailyCloseSL =
       GuardianNegativeClosesToSL(
@@ -294,7 +284,7 @@ void GuardianUpdatePanel(
 
       "Floating P/L:          " +
       floatingProfitText +
-      "\n"
+      "\n" +
 
       "Absolute Entries:\n" +
       GuardianOpenAbsoluteEntryStatus() +

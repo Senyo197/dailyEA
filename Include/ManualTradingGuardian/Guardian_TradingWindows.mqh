@@ -12,13 +12,13 @@
 input int Window1StartHour   = 6;
 input int Window1StartMinute = 50;
 input int Window1EndHour     = 7;
-input int Window1EndMinute   = 30;
+input int Window1EndMinute   = 50;
 
 // Window 2
 input int Window2StartHour   = 9;
 input int Window2StartMinute = 50;
 input int Window2EndHour     = 10;
-input int Window2EndMinute   = 30;
+input int Window2EndMinute   = 50;
 
 // Window 3
 input int Window3StartHour   = 12;
@@ -30,13 +30,13 @@ input int Window3EndMinute   = 50;
 input int Window4StartHour   = 16;
 input int Window4StartMinute = 50;
 input int Window4EndHour     = 17;
-input int Window4EndMinute   = 30;
+input int Window4EndMinute   = 50;
 
 // Window 5
 input int Window5StartHour   = 21;
 input int Window5StartMinute = 50;
 input int Window5EndHour     = 23;
-input int Window5EndMinute   = 30;
+input int Window5EndMinute   = 50;
 
 // High-impact economic calendar releases that occur inside an
 // entry window keep that window closed until this delay expires.
@@ -68,6 +68,7 @@ datetime GuardianNewsCacheUpdatedAt = 0;
 bool GuardianNewsCacheLoaded = false;
 bool GuardianNewsCacheRefreshFailed = false;
 MqlCalendarValue GuardianHighImpactNews[];
+string GuardianEventDayReason = "";
 
 struct GuardianManualHighImpactEvent
 {
@@ -257,7 +258,8 @@ bool GuardianIsUSIndexSymbol(
 //==================================================
 // WEEKLY ENTRY PERIOD
 //
-// Monday through Friday, subject to the daily windows.
+// Monday starts at Window 4 or Window 1, selected by toggle.
+// Tuesday through Friday remain subject to daily windows.
 //==================================================
 
 bool GuardianIsInsideWeeklyTradingPeriod(
@@ -283,8 +285,17 @@ bool GuardianIsInsideWeeklyTradingPeriod(
    if(t.day_of_week == 0)
       return false;
 
-   // Monday through Thursday
-   if(t.day_of_week >= 1 && t.day_of_week <= 4)
+   // Monday: the trading week opens at the selected window's editable start.
+   if(t.day_of_week == 1)
+   {
+      int mondayStart = StartTradingWeekAtMondayWindow4 ?
+                        Window4StartHour * 60 + Window4StartMinute :
+                        Window1StartHour * 60 + Window1StartMinute;
+      return minutes >= mondayStart;
+   }
+
+   // Tuesday through Thursday
+   if(t.day_of_week >= 2 && t.day_of_week <= 4)
       return true;
 
    // Friday
@@ -441,19 +452,29 @@ bool GuardianUSCongressAndPresidentialElectionDayActive(
    return restrictionActive;
 }
 
-bool GuardianIsCPIOrNFPEvent(
+bool GuardianIsCPIEvent(
    MqlCalendarEvent &event
 )
 {
    string eventName = event.name;
-
    StringToUpper(eventName);
+   return StringFind(eventName, "CPI") >= 0;
+}
 
-   return (
-      StringFind(eventName, "CPI") >= 0 ||
-      StringFind(eventName, "NONFARM") >= 0 ||
-      StringFind(eventName, "NFP") >= 0
-   );
+bool GuardianIsNFPEvent(
+   MqlCalendarEvent &event
+)
+{
+   string eventCode = event.event_code;
+   StringToLower(eventCode);
+   if(eventCode == "nonfarm-payrolls")
+      return true;
+
+   string eventName = event.name;
+   StringToUpper(eventName);
+   return eventName == "NONFARM PAYROLLS" ||
+          eventName == "NON-FARM PAYROLLS" ||
+          eventName == "NFP";
 }
 
 bool GuardianIsRateDecisionEvent(
@@ -533,6 +554,7 @@ bool GuardianFullDayNewsBlackoutActive(
 
       unconditionalBlackoutActive = false;
       cpiOrNFPBlackoutActive = false;
+      GuardianEventDayReason = "";
 
       for(int i = 0; i < valueCount; i++)
       {
@@ -544,15 +566,29 @@ bool GuardianFullDayNewsBlackoutActive(
          if(event.importance != CALENDAR_IMPORTANCE_HIGH)
             continue;
 
-         if(GuardianIsCPIOrNFPEvent(event))
+         bool cpiEvent = GuardianIsCPIEvent(event);
+         if(cpiEvent || GuardianIsNFPEvent(event))
          {
             cpiOrNFPBlackoutActive = true;
+            GuardianEventDayReason = cpiEvent ? "CPI" : "NFP";
+            Print("GUARDIAN: EVENT DAY MATCH | ", GuardianEventDayReason,
+                  " | ", event.name, " | Code=", event.event_code,
+                  " | Release=", TimeToString(values[i].time, TIME_DATE | TIME_MINUTES));
             continue;
          }
 
          if(GuardianIsRateDecisionEvent(event))
+         {
             unconditionalBlackoutActive = true;
+            GuardianEventDayReason = "RATE DECISION";
+            Print("GUARDIAN: EVENT DAY MATCH | RATE DECISION | ", event.name,
+                  " | Code=", event.event_code,
+                  " | Release=", TimeToString(values[i].time, TIME_DATE | TIME_MINUTES));
+         }
       }
+
+      if(unconditionalBlackoutActive)
+         GuardianEventDayReason = "RATE DECISION";
 
       cachedDay = dayStart;
       cacheLoaded = true;
@@ -1112,7 +1148,8 @@ string GuardianEntryWindowStatus(
       return "CLOSED";
 
    if(GuardianFullDayNewsBlackoutActive(now))
-      return "EVENT DAY";
+      return GuardianEventDayReason == "" ? "EVENT DAY" :
+             "EVENT DAY/" + GuardianEventDayReason;
 
    if(GuardianUSBankHolidayBlackoutActive(now))
       return "US BANK HOLIDAY";

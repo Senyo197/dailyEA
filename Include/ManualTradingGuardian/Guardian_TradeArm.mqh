@@ -5,6 +5,7 @@
 #include "Guardian_TradingWindows.mqh"
 
 const string GuardianArmForexFactoryButton = "GuardianArmForexFactory";
+const string GuardianArmHeadCheckButton = "GuardianArmHeadCheck";
 const string GuardianArmTurningPointButton = "GuardianArmTurningPoint";
 const string GuardianArmBothSidesButton = "GuardianArmBothSides";
 const string GuardianArmBuildOrNotButton = "GuardianArmBuildOrNot";
@@ -13,22 +14,26 @@ const string GuardianArmLegAndKneeButton = "GuardianArmLegAndKnee";
 const string GuardianArmTailBodyButton = "GuardianArmTailBody";
 const string GuardianArmTradeButton = "GuardianArmTrade";
 const string GuardianArmMoveHandle = "GuardianArmMoveHandle";
+const string GuardianPendingPossibleButton = "GuardianPendingPossible";
 
-const int GuardianArmHeaderYDistance = 232;
+const int GuardianArmHeaderYDistance = 284;
 int GuardianArmXDistance = 12;
 int GuardianArmYOffset = 0;
 bool GuardianArmPositionLoaded = false;
 
 bool GuardianForexFactoryChecked = false;
+bool GuardianHeadChecked = false;
 bool GuardianTurningPointChecked = false;
 bool GuardianBothSidesChecked = false;
 bool GuardianBuildOrNotChecked = false;
+bool GuardianPendingPossibleChecked = false;
 string GuardianSelectedAbsoluteEntry = "";
 bool GuardianTradeArmed = false;
 string GuardianArmedSymbol = "";
 datetime GuardianArmExpiresAt = 0;
 
 const int GuardianArmTradeLeadMinutes = 5;
+const int GuardianChecklistLeadMinutes = 25;
 
 string GuardianArmExpiryKey(
    string symbol
@@ -128,7 +133,7 @@ bool GuardianGetSharedArmExpiry(
 
    expiresAt = (datetime)storedExpiry;
 
-   if(TimeCurrent() < expiresAt)
+   if(GuardianServerNow() < expiresAt)
       return true;
 
    GlobalVariableDel(GuardianArmExpiryKey(symbol));
@@ -139,6 +144,7 @@ bool GuardianChecklistComplete()
 {
    return (
       GuardianForexFactoryChecked &&
+      GuardianHeadChecked &&
       GuardianTurningPointChecked &&
       GuardianBothSidesChecked &&
       GuardianBuildOrNotChecked &&
@@ -146,20 +152,18 @@ bool GuardianChecklistComplete()
    );
 }
 
-bool GuardianGetArmTradeWindowBounds(
+bool GuardianGetWindowBoundsWithLead(
    datetime when,
    string symbol,
    datetime &windowStart,
    datetime &windowEnd,
-   int &windowNumber
+   int &windowNumber,
+   int leadMinutes
 )
 {
    windowNumber = 0;
 
    if(!EnforceTradingWindows)
-      return false;
-
-   if(!GuardianIsInsideWeeklyTradingPeriod(when, symbol))
       return false;
 
    MqlDateTime dateTime;
@@ -211,7 +215,7 @@ bool GuardianGetArmTradeWindowBounds(
          continue;
 
       // A US congressional or presidential election day permits only
-      // Windows 1 and 2, including their five-minute ARM lead-in.
+      // Windows 1 and 2, including the checklist lead-in.
       if(
          i >= 2 &&
          GuardianUSCongressAndPresidentialElectionDayActive(when)
@@ -221,18 +225,38 @@ bool GuardianGetArmTradeWindowBounds(
       }
 
       if(
-         when >= starts[i] - (GuardianArmTradeLeadMinutes * 60) &&
+         when >= starts[i] - (leadMinutes * 60) &&
          when <= ends[i]
       )
       {
+         // A checklist may precede the first permitted window of the week.
+         // Once the window starts, the weekly cutoff still applies normally.
+         datetime weeklyCheckTime = when < starts[i] ? starts[i] : when;
+         if(!GuardianIsInsideWeeklyTradingPeriod(weeklyCheckTime, symbol))
+            continue;
+
          windowStart = starts[i];
          windowEnd = ends[i];
-          windowNumber = i + 1;
+         windowNumber = i + 1;
          return true;
       }
    }
 
    return false;
+}
+
+bool GuardianGetArmTradeWindowBounds(
+   datetime when,
+   string symbol,
+   datetime &windowStart,
+   datetime &windowEnd,
+   int &windowNumber
+)
+{
+   return GuardianGetWindowBoundsWithLead(
+      when, symbol, windowStart, windowEnd, windowNumber,
+      GuardianArmTradeLeadMinutes
+   );
 }
 
 bool GuardianArmRequiredForWindow(int windowNumber)
@@ -319,8 +343,8 @@ void GuardianHandleArmDrag(string objectName)
       GuardianArmXDistance = MathMin(GuardianArmXDistance, chartWidth - 240);
 
    GuardianArmYOffset = MathMax(-22, y - GuardianArmHeaderYDistance);
-   if(chartHeight > 254)
-      GuardianArmYOffset = MathMin(GuardianArmYOffset, chartHeight - 254);
+   if(chartHeight > 306)
+      GuardianArmYOffset = MathMin(GuardianArmYOffset, chartHeight - 306);
 
    ObjectSetInteger(0, GuardianArmMoveHandle, OBJPROP_XDISTANCE, GuardianArmXDistance);
    ObjectSetInteger(0, GuardianArmMoveHandle, OBJPROP_YDISTANCE,
@@ -340,16 +364,18 @@ void GuardianClearExpiredTradeArm()
 
    if(
       GuardianTradeArmed &&
-      TimeCurrent() >= GuardianArmExpiresAt
+      GuardianServerNow() >= GuardianArmExpiresAt
    )
    {
       GuardianTradeArmed = false;
       GuardianArmedSymbol = "";
       GuardianArmExpiresAt = 0;
       GuardianForexFactoryChecked = false;
+      GuardianHeadChecked = false;
       GuardianTurningPointChecked = false;
       GuardianBothSidesChecked = false;
       GuardianBuildOrNotChecked = false;
+      GuardianPendingPossibleChecked = false;
       GuardianSelectedAbsoluteEntry = "";
 
       Print("GUARDIAN: ARM TRADE CONFIRMATION EXPIRED");
@@ -365,12 +391,13 @@ void GuardianUpdateArmTradeControls()
    datetime windowEnd = 0;
    int windowNumber = 0;
 
-   if(!GuardianGetArmTradeWindowBounds(
-         TimeCurrent(),
+   if(!GuardianGetWindowBoundsWithLead(
+         GuardianServerNow(),
          _Symbol,
          windowStart,
          windowEnd,
-         windowNumber
+         windowNumber,
+         GuardianChecklistLeadMinutes
        ))
    {
       GuardianResetTradeArm(true);
@@ -380,6 +407,29 @@ void GuardianUpdateArmTradeControls()
 
    GuardianSetArmMoveHandle();
 
+   bool lateChecklistAvailable = (
+      GuardianServerNow() >= windowStart - (GuardianArmTradeLeadMinutes * 60)
+   );
+
+   if(lateChecklistAvailable && (windowNumber == 2 || windowNumber == 5))
+      GuardianSetArmButton(
+         GuardianPendingPossibleButton,
+         GuardianPendingPossibleChecked ?
+         "PENDING ORDER? YES" : "PENDING ORDER? CHECK",
+         258,
+         GuardianPendingPossibleChecked ? clrDarkGreen : clrMaroon
+      );
+   else
+      ObjectDelete(0, GuardianPendingPossibleButton);
+
+   GuardianSetArmButton(
+      GuardianArmHeadCheckButton,
+      GuardianHeadChecked ?
+      "CHECK FOR A HEAD: YES" : "CHECK FOR A HEAD: CHECK",
+      232,
+      GuardianHeadChecked ? clrDarkGreen : clrMaroon
+   );
+
    GuardianSetArmButton(
       GuardianArmForexFactoryButton,
       GuardianForexFactoryChecked ?
@@ -388,29 +438,35 @@ void GuardianUpdateArmTradeControls()
       GuardianForexFactoryChecked ? clrDarkGreen : clrMaroon
    );
 
-   GuardianSetArmButton(
-      GuardianArmTurningPointButton,
-      GuardianTurningPointChecked ?
-      "TURNING POINT: H4+" : "TURNING POINT: CHECK H4+",
-      180,
-      GuardianTurningPointChecked ? clrDarkGreen : clrMaroon
-   );
+   if(lateChecklistAvailable)
+      GuardianSetArmButton(
+         GuardianArmTurningPointButton,
+         GuardianTurningPointChecked ?
+         "TURNING POINT: H4+" : "TURNING POINT: CHECK H4+",
+         180,
+         GuardianTurningPointChecked ? clrDarkGreen : clrMaroon
+      );
+   else
+      ObjectDelete(0, GuardianArmTurningPointButton);
 
    GuardianSetArmButton(
       GuardianArmBothSidesButton,
       GuardianBothSidesChecked ?
-      "APPROACH: BOTH SIDES" : "APPROACH: CHECK BOTH SIDES",
+      "ANALYSE: BOTH SIDES" : "ANALYSE: CHECK BOTH SIDES",
       154,
       GuardianBothSidesChecked ? clrDarkGreen : clrMaroon
    );
 
-   GuardianSetArmButton(
-      GuardianArmBuildOrNotButton,
-      GuardianBuildOrNotChecked ?
-      "45: BUILD OR NOT? YES" : "45: BUILD OR NOT? CHECK",
-      128,
-      GuardianBuildOrNotChecked ? clrDarkGreen : clrMaroon
-   );
+   if(lateChecklistAvailable)
+      GuardianSetArmButton(
+         GuardianArmBuildOrNotButton,
+         GuardianBuildOrNotChecked ?
+         "45: BUILD OR NOT? YES" : "45: BUILD OR NOT? CHECK",
+         128,
+         GuardianBuildOrNotChecked ? clrDarkGreen : clrMaroon
+      );
+   else
+      ObjectDelete(0, GuardianArmBuildOrNotButton);
 
    GuardianSetArmButton(
       GuardianArmDoublesButton,
@@ -433,7 +489,8 @@ void GuardianUpdateArmTradeControls()
       GuardianSelectedAbsoluteEntry == "TAILBODY" ? clrDarkGreen : clrMaroon
    );
 
-   if(!EnableArmTradeConfirmation || !GuardianArmRequiredForWindow(windowNumber))
+   if(!lateChecklistAvailable || !EnableArmTradeConfirmation ||
+      !GuardianArmRequiredForWindow(windowNumber))
    {
       ObjectDelete(0, GuardianArmTradeButton);
       return;
@@ -469,7 +526,9 @@ void GuardianUpdateArmTradeControls()
 void GuardianDeleteArmTradeControls()
 {
    ObjectDelete(0, GuardianArmMoveHandle);
+   ObjectDelete(0, GuardianPendingPossibleButton);
    ObjectDelete(0, GuardianArmForexFactoryButton);
+   ObjectDelete(0, GuardianArmHeadCheckButton);
    ObjectDelete(0, GuardianArmTurningPointButton);
    ObjectDelete(0, GuardianArmBothSidesButton);
    ObjectDelete(0, GuardianArmBuildOrNotButton);
@@ -490,9 +549,11 @@ void GuardianResetTradeArm(
    if(resetChecklist)
    {
       GuardianForexFactoryChecked = false;
+      GuardianHeadChecked = false;
       GuardianTurningPointChecked = false;
       GuardianBothSidesChecked = false;
       GuardianBuildOrNotChecked = false;
+      GuardianPendingPossibleChecked = false;
       GuardianSelectedAbsoluteEntry = "";
    }
 }
@@ -510,9 +571,18 @@ void GuardianHandleTradeArmClick(
 
    GuardianClearExpiredTradeArm();
 
-   if(objectName == GuardianArmForexFactoryButton)
+   if(objectName == GuardianPendingPossibleButton)
+   {
+      GuardianPendingPossibleChecked = !GuardianPendingPossibleChecked;
+   }
+   else if(objectName == GuardianArmForexFactoryButton)
    {
       GuardianForexFactoryChecked = !GuardianForexFactoryChecked;
+      GuardianResetTradeArm(false);
+   }
+   else if(objectName == GuardianArmHeadCheckButton)
+   {
+      GuardianHeadChecked = !GuardianHeadChecked;
       GuardianResetTradeArm(false);
    }
    else if(objectName == GuardianArmTurningPointButton)
@@ -555,7 +625,7 @@ void GuardianHandleTradeArmClick(
       int windowNumber = 0;
 
       if(!GuardianGetArmTradeWindowBounds(
-            TimeCurrent(),
+            GuardianServerNow(),
             _Symbol,
             windowStart,
             windowEnd,
@@ -758,7 +828,7 @@ string GuardianTradeArmStatus()
    int windowNumber = 0;
 
    if(!GuardianGetArmTradeWindowBounds(
-         TimeCurrent(),
+         GuardianServerNow(),
          _Symbol,
          windowStart,
          windowEnd,

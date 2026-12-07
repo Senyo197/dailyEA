@@ -2,6 +2,7 @@
 #define __MANUAL_TRADING_GUARDIAN_HISTORY__
 
 #include "Guardian_Time.mqh"
+#include "Guardian_TradingWindows.mqh"
 
 //==================================================
 // MANUAL DEAL REASON
@@ -239,19 +240,140 @@ bool GuardianIsExemptSL(
 // COUNT REAL STOP-LOSS EVENTS
 //==================================================
 
+datetime GuardianOriginalEntryWindowStart(datetime entryTime)
+{
+   int minutes = GuardianMinutesOfDay(entryTime);
+   int startHours[5] = {Window1StartHour, Window2StartHour,
+                        Window3StartHour, Window4StartHour, Window5StartHour};
+   int startMinutes[5] = {Window1StartMinute, Window2StartMinute,
+                          Window3StartMinute, Window4StartMinute, Window5StartMinute};
+   int endHours[5] = {Window1EndHour, Window2EndHour,
+                      Window3EndHour, Window4EndHour, Window5EndHour};
+   int endMinutes[5] = {Window1EndMinute, Window2EndMinute,
+                        Window3EndMinute, Window4EndMinute, Window5EndMinute};
+
+   for(int i = 0; i < 5; i++)
+   {
+      if(!GuardianTimeInsideWindow(minutes, startHours[i], startMinutes[i],
+                                   endHours[i], endMinutes[i]))
+         continue;
+
+      MqlDateTime t;
+      TimeToStruct(entryTime, t);
+      t.hour = startHours[i];
+      t.min = startMinutes[i];
+      t.sec = 0;
+      return StructToTime(t);
+   }
+   return 0;
+}
+
+// A single SL is a negative close only if its position shared the
+// entry window with another manual position while both were open.
+bool GuardianWindowHadConcurrentEntries(string symbol,
+                                        datetime windowStart,
+                                        datetime stopTime,
+                                        ulong focusPositionID = 0)
+{
+   if(windowStart <= 0 || !HistorySelect(windowStart, stopTime))
+      return false;
+
+   ulong ids[];
+   long opened[];
+   long closed[];
+   double remaining[];
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+   {
+      ulong deal = HistoryDealGetTicket(i);
+      if(deal == 0 || HistoryDealGetString(deal, DEAL_SYMBOL) != symbol)
+         continue;
+
+      ulong id = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+      if(id == 0)
+         continue;
+
+      long entry = HistoryDealGetInteger(deal, DEAL_ENTRY);
+      long reason = HistoryDealGetInteger(deal, DEAL_REASON);
+      int index = -1;
+      for(int j = 0; j < ArraySize(ids); j++)
+         if(ids[j] == id)
+         {
+            index = j;
+            break;
+         }
+
+      if(index < 0)
+      {
+         index = ArraySize(ids);
+         ArrayResize(ids, index + 1);
+         ArrayResize(opened, index + 1);
+         ArrayResize(closed, index + 1);
+         ArrayResize(remaining, index + 1);
+         ids[index] = id;
+         opened[index] = 0;
+         closed[index] = 0;
+         remaining[index] = 0.0;
+      }
+
+      datetime at = (datetime)HistoryDealGetInteger(deal, DEAL_TIME);
+      long atMsc = HistoryDealGetInteger(deal, DEAL_TIME_MSC);
+      if(atMsc <= 0)
+         atMsc = (long)at * 1000;
+      if((entry == DEAL_ENTRY_IN || entry == DEAL_ENTRY_INOUT) &&
+         GuardianIsManualDealReason(reason) &&
+         GuardianOriginalEntryWindowStart(at) == windowStart &&
+         (opened[index] == 0 || atMsc < opened[index]))
+         opened[index] = atMsc;
+      if((entry == DEAL_ENTRY_IN || entry == DEAL_ENTRY_INOUT) &&
+         opened[index] > 0)
+         remaining[index] += HistoryDealGetDouble(deal, DEAL_VOLUME);
+      if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY ||
+         entry == DEAL_ENTRY_INOUT)
+      {
+         remaining[index] -= HistoryDealGetDouble(deal, DEAL_VOLUME);
+         if(remaining[index] <= 0.0000001)
+            closed[index] = atMsc;
+      }
+   }
+
+   for(int i = 0; i < ArraySize(ids); i++)
+   {
+      if(opened[i] == 0)
+         continue;
+      for(int j = i + 1; j < ArraySize(ids); j++)
+      {
+         if(opened[j] == 0)
+            continue;
+         if(focusPositionID != 0 && ids[i] != focusPositionID &&
+            ids[j] != focusPositionID)
+            continue;
+         if((closed[i] == 0 || closed[i] >= opened[j]) &&
+            (closed[j] == 0 || closed[j] >= opened[i]))
+            return true;
+      }
+   }
+   return false;
+}
+
 int GuardianCountSLHits(
    datetime fromTime,
    int &exemptCount,
-   bool requireOriginalEntryInPeriod
+   bool requireOriginalEntryInPeriod,
+   int &negativeSLs,
+   datetime untilTime = 0,
+   string symbolFilter = ""
 )
 {
    exemptCount = 0;
+   negativeSLs = 0;
+   if(untilTime <= 0)
+      untilTime = TimeCurrent();
 
    ResetLastError();
 
    if(!HistorySelect(
          fromTime,
-         TimeCurrent()
+         untilTime
       ))
    {
       Print(
@@ -264,6 +386,14 @@ int GuardianCountSLHits(
 
    ulong countedPositions[];
    ulong exemptPositions[];
+
+   string groupSymbols[];
+   datetime groupWindows[];
+   datetime groupSeconds[];
+   ulong groupUngroupedIDs[];
+   int groupCounts[];
+   double groupPlannedLosses[];
+   bool groupRisksKnown[];
 
    int losses = 0;
 
@@ -313,6 +443,15 @@ int GuardianCountSLHits(
       if(positionID == 0)
          continue;
 
+      string dealSymbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+      if(symbolFilter != "" && dealSymbol != symbolFilter)
+         continue;
+
+      datetime stopSecond = (datetime)HistoryDealGetInteger(
+         dealTicket, DEAL_TIME);
+      double stopPrice = HistoryDealGetDouble(dealTicket, DEAL_SL);
+      double stopVolume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+
       if(
          GuardianPositionIDExists(
             positionID,
@@ -342,10 +481,16 @@ int GuardianCountSLHits(
             originalEntryTime
          );
 
+      double entryPrice = 0.0;
+      ENUM_DEAL_TYPE positionType = WRONG_VALUE;
+      datetime confirmedEntryTime = 0;
+      bool hasEntry = GuardianGetEntryInfoForPosition(
+         positionID, entryPrice, positionType, confirmedEntryTime);
+
       // Restore selected history.
       HistorySelect(
          fromTime,
-         TimeCurrent()
+         untilTime
       );
 
       if(
@@ -391,7 +536,79 @@ int GuardianCountSLHits(
          lossSize
       ] = positionID;
 
-      losses++;
+      if(!EnableCombinedSymbolWindowRisk || !EnableMaxStopLossAmount ||
+         MaxStopLossAmount <= 0.0)
+      {
+         losses++;
+         continue;
+      }
+
+      datetime entryWindow = GuardianOriginalEntryWindowStart(originalEntryTime);
+      int group = -1;
+      for(int j = 0; j < ArraySize(groupCounts); j++)
+      {
+         if(groupSymbols[j] == dealSymbol &&
+            groupWindows[j] == entryWindow &&
+            groupSeconds[j] == stopSecond &&
+            (entryWindow != 0 || groupUngroupedIDs[j] == positionID))
+         {
+            group = j;
+            break;
+         }
+      }
+
+      if(group < 0)
+      {
+         group = ArraySize(groupCounts);
+         ArrayResize(groupSymbols, group + 1);
+         ArrayResize(groupWindows, group + 1);
+         ArrayResize(groupSeconds, group + 1);
+         ArrayResize(groupUngroupedIDs, group + 1);
+         ArrayResize(groupCounts, group + 1);
+         ArrayResize(groupPlannedLosses, group + 1);
+         ArrayResize(groupRisksKnown, group + 1);
+         groupSymbols[group] = dealSymbol;
+         groupWindows[group] = entryWindow;
+         groupSeconds[group] = stopSecond;
+         groupUngroupedIDs[group] = positionID;
+         groupCounts[group] = 0;
+         groupPlannedLosses[group] = 0.0;
+         groupRisksKnown[group] = true;
+      }
+
+      groupCounts[group]++;
+      double estimated = 0.0;
+      ENUM_ORDER_TYPE direction = positionType == DEAL_TYPE_BUY ?
+         ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      if(!hasEntry || stopPrice <= 0.0 || stopVolume <= 0.0 ||
+         !OrderCalcProfit(direction, dealSymbol, stopVolume,
+                          entryPrice, stopPrice, estimated))
+         groupRisksKnown[group] = false;
+      else
+         groupPlannedLosses[group] += MathMax(0.0, -estimated);
+   }
+
+   for(int i = 0; i < ArraySize(groupCounts); i++)
+   {
+      if(groupCounts[i] >= 2 && groupWindows[i] != 0 &&
+         groupRisksKnown[i] &&
+         groupPlannedLosses[i] <= MaxStopLossAmount + 0.001 &&
+         GuardianWindowHadConcurrentEntries(groupSymbols[i],
+                                            groupWindows[i],
+                                            groupSeconds[i]))
+      {
+         losses++;
+         continue;
+      }
+
+      if(groupCounts[i] == 1 && groupWindows[i] != 0 &&
+         GuardianWindowHadConcurrentEntries(groupSymbols[i],
+                                            groupWindows[i],
+                                            groupSeconds[i],
+                                            groupUngroupedIDs[i]))
+         negativeSLs++;
+      else
+         losses += groupCounts[i];
    }
 
    return losses;
@@ -405,14 +622,18 @@ int GuardianCountSLHits(
 //==================================================
 
 int GuardianCountNegativeManualCloses(
-   datetime fromTime
+   datetime fromTime,
+   datetime untilTime = 0,
+   string symbolFilter = ""
 )
 {
+   if(untilTime <= 0)
+      untilTime = TimeCurrent();
    ResetLastError();
 
    if(!HistorySelect(
          fromTime,
-         TimeCurrent()
+         untilTime
       ))
    {
       Print(
@@ -434,6 +655,10 @@ int GuardianCountNegativeManualCloses(
          HistoryDealGetTicket(i);
 
       if(dealTicket == 0)
+         continue;
+
+      if(symbolFilter != "" &&
+         HistoryDealGetString(dealTicket, DEAL_SYMBOL) != symbolFilter)
          continue;
 
       long entryType =
@@ -505,55 +730,29 @@ int GuardianNegativeClosesToSL(
 }
 
 //==================================================
-// DAILY SL COUNT
+// DAILY AND WEEKLY LOSS BREAKDOWNS
 //==================================================
 
-int GuardianDailySLCount(
-   int &exemptCount
-)
+void GuardianDailyLossBreakdown(int &actualSLs, int &negativeCloses,
+                                int &exemptCount)
 {
-   return GuardianCountSLHits(
-      GuardianTodayStart(),
-      exemptCount,
-      true
-   );
+   int negativeStops = 0;
+   actualSLs = GuardianCountSLHits(GuardianTodayStart(), exemptCount,
+                                   true, negativeStops);
+   negativeCloses =
+      GuardianCountNegativeManualCloses(GuardianTodayStart()) +
+      negativeStops;
 }
 
-//==================================================
-// WEEKLY SL COUNT
-//==================================================
-
-int GuardianWeeklySLCount(
-   int &exemptCount
-)
+void GuardianWeeklyLossBreakdown(int &actualSLs, int &negativeCloses,
+                                 int &exemptCount)
 {
-   return GuardianCountSLHits(
-      GuardianWeekStart(),
-      exemptCount,
-      false
-   );
-}
-
-//==================================================
-// DAILY NEGATIVE CLOSES
-//==================================================
-
-int GuardianDailyNegativeCloses()
-{
-   return GuardianCountNegativeManualCloses(
-      GuardianTodayStart()
-   );
-}
-
-//==================================================
-// WEEKLY NEGATIVE CLOSES
-//==================================================
-
-int GuardianWeeklyNegativeCloses()
-{
-   return GuardianCountNegativeManualCloses(
-      GuardianWeekStart()
-   );
+   int negativeStops = 0;
+   actualSLs = GuardianCountSLHits(GuardianWeekStart(), exemptCount,
+                                   false, negativeStops);
+   negativeCloses =
+      GuardianCountNegativeManualCloses(GuardianWeekStart()) +
+      negativeStops;
 }
 
 #endif

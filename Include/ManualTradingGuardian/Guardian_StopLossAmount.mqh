@@ -3,9 +3,12 @@
 
 #include <Trade/Trade.mqh>
 #include "Guardian_Toggles.mqh"
+#include "Guardian_EntryLimits.mqh"
 
 ulong GuardianRiskPositionIDs[];
 datetime GuardianRiskLastFailureAt[];
+ulong GuardianCombinedRiskLastTicket = 0;
+datetime GuardianCombinedRiskLastAttempt = 0;
 
 string GuardianRiskPositionKey(ulong positionID)
 {
@@ -294,6 +297,128 @@ void GuardianEnforceTrackedStopLossAmounts(CTrade &trade, double maxLoss)
       }
 
       GuardianEnforcePositionStopLossAmount(trade, positionID, maxLoss);
+   }
+}
+
+bool GuardianIsTrackedRiskPosition(ulong positionID)
+{
+   for(int i = 0; i < ArraySize(GuardianRiskPositionIDs); i++)
+      if(GuardianRiskPositionIDs[i] == positionID)
+         return true;
+   return false;
+}
+
+// Positions opened in one entry window share one planned-loss allowance.
+// The most recently opened position is removed if that allowance is exceeded.
+void GuardianEnforceCombinedSymbolWindowRisk(CTrade &trade, double maxLoss)
+{
+   if(!EnableCombinedSymbolWindowRisk || !EnableMaxStopLossAmount ||
+      maxLoss <= 0.0)
+      return;
+
+   datetime windowStarts[];
+   double combinedLosses[];
+   int positionCounts[];
+   bool unknownRisk[];
+   ulong newestTickets[];
+   long newestTimes[];
+
+   for(int i = 0; i < PositionsTotal(); i++)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+
+      long reason = PositionGetInteger(POSITION_REASON);
+      ulong positionID = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(reason != POSITION_REASON_CLIENT &&
+         reason != POSITION_REASON_MOBILE &&
+         reason != POSITION_REASON_WEB &&
+         !GuardianIsTrackedRiskPosition(positionID))
+         continue;
+
+      datetime windowStart = 0;
+      datetime windowEnd = 0;
+      datetime openedAt = (datetime)PositionGetInteger(POSITION_TIME);
+      if(!GuardianGetEntryWindowBounds(openedAt, windowStart, windowEnd))
+         continue;
+
+      int group = -1;
+      for(int j = 0; j < ArraySize(windowStarts); j++)
+         if(windowStarts[j] == windowStart)
+         {
+            group = j;
+            break;
+         }
+
+      if(group < 0)
+      {
+         group = ArraySize(windowStarts);
+         ArrayResize(windowStarts, group + 1);
+         ArrayResize(combinedLosses, group + 1);
+         ArrayResize(positionCounts, group + 1);
+         ArrayResize(unknownRisk, group + 1);
+         ArrayResize(newestTickets, group + 1);
+         ArrayResize(newestTimes, group + 1);
+         windowStarts[group] = windowStart;
+         combinedLosses[group] = 0.0;
+         positionCounts[group] = 0;
+         unknownRisk[group] = false;
+         newestTickets[group] = 0;
+         newestTimes[group] = 0;
+      }
+
+      positionCounts[group]++;
+      long openedAtMsc = PositionGetInteger(POSITION_TIME_MSC);
+      if(openedAtMsc > newestTimes[group] ||
+         (openedAtMsc == newestTimes[group] && ticket > newestTickets[group]))
+      {
+         newestTimes[group] = openedAtMsc;
+         newestTickets[group] = ticket;
+      }
+
+      double stop = PositionGetDouble(POSITION_SL);
+      double loss = 0.0;
+      long type = PositionGetInteger(POSITION_TYPE);
+      ENUM_ORDER_TYPE direction = type == POSITION_TYPE_BUY ?
+         ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      if(stop <= 0.0 ||
+         !GuardianLossAtStop(direction, _Symbol,
+            PositionGetDouble(POSITION_VOLUME),
+            PositionGetDouble(POSITION_PRICE_OPEN), stop, loss))
+         unknownRisk[group] = true;
+      else
+         combinedLosses[group] += loss;
+   }
+
+   for(int i = 0; i < ArraySize(windowStarts); i++)
+   {
+      if(positionCounts[i] < 2 ||
+         (!unknownRisk[i] && combinedLosses[i] <= maxLoss + 0.001))
+         continue;
+
+      ulong ticket = newestTickets[i];
+      if(ticket == 0)
+         continue;
+      if(ticket == GuardianCombinedRiskLastTicket &&
+         TimeCurrent() - GuardianCombinedRiskLastAttempt < 5)
+         continue;
+      GuardianCombinedRiskLastTicket = ticket;
+      GuardianCombinedRiskLastAttempt = TimeCurrent();
+
+      Print("GUARDIAN: COMBINED SYMBOL/WINDOW SL RISK EXCEEDED | Symbol=",
+            _Symbol, " | Window=",
+            TimeToString(windowStarts[i], TIME_DATE | TIME_MINUTES),
+            " | PlannedLoss=", DoubleToString(combinedLosses[i], 2),
+            " | Limit=", DoubleToString(maxLoss, 2),
+            " | MissingSL=", unknownRisk[i],
+            " | Closing newest position=", ticket);
+
+      if(!trade.PositionClose(ticket) ||
+         trade.ResultRetcode() != TRADE_RETCODE_DONE)
+         Print("GUARDIAN: COMBINED RISK CLOSE FAILED | Position=",
+               ticket, " | Retcode=", trade.ResultRetcode(),
+               " | ", trade.ResultRetcodeDescription());
    }
 }
 

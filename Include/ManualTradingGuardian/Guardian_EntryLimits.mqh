@@ -261,192 +261,37 @@ bool GuardianPairLossLimitReached(
 
    datetime windowStart = 0;
    datetime windowEnd = 0;
-
-   if(!GuardianGetEntryWindowBounds(
-         entryTime,
-         windowStart,
-         windowEnd
-      ))
-   {
+   if(!GuardianGetEntryWindowBounds(entryTime, windowStart, windowEnd))
       return false;
+
+   int exempt = 0;
+   int negativeStops = 0;
+   int actualSLs = GuardianCountSLHits(windowStart, exempt, false,
+                                       negativeStops, entryTime, symbol);
+   int negativeCloses =
+      GuardianCountNegativeManualCloses(windowStart, entryTime, symbol) +
+      negativeStops;
+
+   if(EnableActualStopLossPairLimit &&
+      MaxActualStopLossesPerPairPerEntryWindow > 0 &&
+      actualSLs >= MaxActualStopLossesPerPairPerEntryWindow)
+   {
+      Print("GUARDIAN: PAIR LOSS LIMIT REACHED | Symbol=", symbol,
+            " | Reason=Actual SL | Count=", actualSLs,
+            " | Window=", TimeToString(windowStart, TIME_DATE | TIME_MINUTES),
+            " - ", TimeToString(windowEnd, TIME_MINUTES));
+      return true;
    }
 
-   ResetLastError();
-
-   if(!HistorySelect(
-         windowStart,
-         entryTime
-      ))
+   if(EnableNegativeManualClosePairLimit &&
+      MaxNegativeManualClosesPerPairPerEntryWindow > 0 &&
+      negativeCloses >= MaxNegativeManualClosesPerPairPerEntryWindow)
    {
-      Print(
-         "GUARDIAN: CANNOT VERIFY PAIR LOSS LIMIT | Error=",
-         GetLastError()
-      );
-
-      return false;
-   }
-
-   int totalDeals =
-      HistoryDealsTotal();
-
-   int actualStopLosses = 0;
-   int negativeManualCloses = 0;
-
-   for(int i = 0;
-       i < totalDeals;
-       i++)
-   {
-      ulong dealTicket =
-         HistoryDealGetTicket(i);
-
-      if(dealTicket == 0)
-         continue;
-
-      long entry =
-         HistoryDealGetInteger(
-            dealTicket,
-            DEAL_ENTRY
-         );
-
-      if(
-         entry != DEAL_ENTRY_OUT &&
-         entry != DEAL_ENTRY_OUT_BY &&
-         entry != DEAL_ENTRY_INOUT
-      )
-      {
-         continue;
-      }
-
-      string dealSymbol =
-         HistoryDealGetString(
-            dealTicket,
-            DEAL_SYMBOL
-         );
-
-      if(dealSymbol != symbol)
-         continue;
-
-      long reason =
-         HistoryDealGetInteger(
-            dealTicket,
-            DEAL_REASON
-         );
-
-      if(
-         reason == DEAL_REASON_SL &&
-         EnableActualStopLossPairLimit &&
-         MaxActualStopLossesPerPairPerEntryWindow > 0
-      )
-      {
-         ulong positionID =
-            (ulong)HistoryDealGetInteger(
-               dealTicket,
-               DEAL_POSITION_ID
-            );
-
-         datetime originalEntryTime = 0;
-
-         if(
-            positionID != 0 &&
-            GuardianIsExemptSL(
-               dealTicket,
-               positionID,
-               originalEntryTime
-            )
-         )
-         {
-            // GuardianIsExemptSL selects a position-specific history range.
-            HistorySelect(
-               windowStart,
-               entryTime
-            );
-
-            continue;
-         }
-
-         actualStopLosses++;
-
-         if(
-            actualStopLosses >=
-            MaxActualStopLossesPerPairPerEntryWindow
-         )
-         {
-            Print(
-               "GUARDIAN: PAIR LOSS LIMIT REACHED | Symbol=",
-               symbol,
-               " | Reason=Actual SL | Window=",
-               TimeToString(
-                  windowStart,
-                  TIME_DATE | TIME_MINUTES
-               ),
-               " - ",
-               TimeToString(
-                  windowEnd,
-                  TIME_MINUTES
-               )
-            );
-
-            return true;
-         }
-
-         continue;
-      }
-
-      if(!GuardianIsManualDealReason(reason))
-         continue;
-
-      double result =
-         HistoryDealGetDouble(
-            dealTicket,
-            DEAL_PROFIT
-         )
-         +
-         HistoryDealGetDouble(
-            dealTicket,
-            DEAL_SWAP
-         )
-         +
-         HistoryDealGetDouble(
-            dealTicket,
-            DEAL_COMMISSION
-         )
-         +
-         HistoryDealGetDouble(
-            dealTicket,
-            DEAL_FEE
-         );
-
-      if(result >= 0.0)
-         continue;
-
-      negativeManualCloses++;
-
-      if(
-         EnableNegativeManualClosePairLimit &&
-         MaxNegativeManualClosesPerPairPerEntryWindow > 0 &&
-         negativeManualCloses >=
-         MaxNegativeManualClosesPerPairPerEntryWindow
-      )
-      {
-         Print(
-            "GUARDIAN: PAIR LOSS LIMIT REACHED | Symbol=",
-            symbol,
-            " | Reason=Negative Manual Closes | Count=",
-            negativeManualCloses,
-            " | Window=",
-            TimeToString(
-               windowStart,
-               TIME_DATE | TIME_MINUTES
-            ),
-            " - ",
-            TimeToString(
-               windowEnd,
-               TIME_MINUTES
-            )
-         );
-
-         return true;
-      }
+      Print("GUARDIAN: PAIR LOSS LIMIT REACHED | Symbol=", symbol,
+            " | Reason=Negative closes | Count=", negativeCloses,
+            " | Window=", TimeToString(windowStart, TIME_DATE | TIME_MINUTES),
+            " - ", TimeToString(windowEnd, TIME_MINUTES));
+      return true;
    }
 
    return false;

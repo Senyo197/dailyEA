@@ -15,6 +15,22 @@ datetime GuardianPanelNewsDay = 0;
 datetime GuardianPanelNewsUpdatedAt = 0;
 string GuardianPanelNewsText = "";
 
+// Show releases in enabled clock windows even when this symbol cannot trade
+// that window (for example, XAUUSD during the US-index-only Window 3).
+bool GuardianNewsInsideEnabledWindow(datetime releaseGMT)
+{
+   if(!EnforceTradingWindows)
+      return true;
+
+   int minutes = GuardianMinutesOfDay(releaseGMT);
+   return
+      (EnableWindow1 && GuardianTimeInsideWindow(minutes, Window1StartHour, Window1StartMinute, Window1EndHour, Window1EndMinute)) ||
+      (EnableWindow2 && GuardianTimeInsideWindow(minutes, Window2StartHour, Window2StartMinute, Window2EndHour, Window2EndMinute)) ||
+      (EnableWindow3 && GuardianTimeInsideWindow(minutes, Window3StartHour, Window3StartMinute, Window3EndHour, Window3EndMinute)) ||
+      (EnableWindow4 && GuardianTimeInsideWindow(minutes, Window4StartHour, Window4StartMinute, Window4EndHour, Window4EndMinute)) ||
+      (EnableWindow5 && GuardianTimeInsideWindow(minutes, Window5StartHour, Window5StartMinute, Window5EndHour, Window5EndMinute));
+}
+
 void GuardianAppendPanelNewsEvent(
    GuardianPanelNewsEvent &events[],
    datetime releaseServer,
@@ -30,7 +46,7 @@ void GuardianAppendPanelNewsEvent(
       return;
 
    if(!GuardianIsInsideWeeklyTradingPeriod(releaseGMT, symbol) ||
-      !GuardianIsInsideEntryWindow(releaseGMT, symbol))
+      !GuardianNewsInsideEnabledWindow(releaseGMT))
       return;
 
    int index = ArraySize(events);

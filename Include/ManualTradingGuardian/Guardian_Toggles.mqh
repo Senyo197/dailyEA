@@ -6,18 +6,21 @@
 //==================================================
 
 input bool ShowLossAmountsAndRealizedProfitOnPanel = true;
+input bool ShowNotesPanel = true;
 
 //==================================================
 // TRADING SCHEDULE
 //==================================================
 
 input bool EnforceWeeklyTradingPeriod = true;
+input bool StartTradingWeekAtMondayWindow4 = true;
 input bool EnforceTradingWindows = true;
 input bool EnableWindow1 = true;
 input bool EnableWindow2 = true;
 input bool EnableWindow3 = false;
 input bool EnableWindow4 = true;
 input bool EnableWindow5 = true;
+input bool EnforcePendingOrderWindows2And5 = true;
 input bool EnforceUSIndexOnlyWindow3 = true;
 input bool EnableWindow3TradeSplitLimit = true;
 
@@ -41,7 +44,7 @@ input bool EnableWindow3ExtendedNewsWait = true;
 input bool BlockFOMCCPINFPReleaseDays = true;
 input bool EnableNonFridayCPIOrNFPWindow5Exemption = true;
 input bool BlockFOMCMinutesAfterWindow2 = true;
-input bool BlockUSBankHolidays = true;
+input bool BlockUSBankHolidays = false;
 input bool RestrictUSCongressAndPresidentialElectionDays = true;
 
 //==================================================
@@ -55,5 +58,6 @@ input bool EnableDailyLossLimit = true;
 input bool EnableWeeklyLossLimit = true;
 input bool EnableWeeklyLossAmountLimit = true;
 input bool EnableMaxStopLossAmount = true;
+input bool EnableCombinedSymbolWindowRisk = true;
 
 #endif
